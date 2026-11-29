@@ -59,5 +59,63 @@ collection.upsert(
     embeddings=embeddings
 )
 
+
+
+# 8. Test chunk retrieval
+question = "How many annual leave days do employees receive?"
+
+# Generate question embedding
+query_response = ollama.embed(
+    model="nomic-embed-text",
+    input=question
+)
+
+query_embedding = query_response["embeddings"][0]
+
+# Search individual chunks
+results = collection.query(
+    query_embeddings=[query_embedding],
+    n_results=1
+)
+
+
+# 9. Generate answer using retrieved chunk
+retrieved_context = results["documents"][0][0]
+
+llm_response = ollama.chat(
+    model="llama3.2:3b",
+    messages=[
+        {
+            "role": "system",
+            "content": (
+                "Answer only using the provided context. "
+                "If the answer is unavailable, say so. "
+                "Do not invent information."
+            )
+        },
+        {
+            "role": "user",
+            "content": f"""
+Context:
+{retrieved_context}
+
+Question:
+{question}
+"""
+        }
+    ]
+)
+
+print("\nAI Answer:")
+print(llm_response["message"]["content"])
+
+
+print("\nUser question:", question)
+print("\nRetrieved chunk:")
+print(results["documents"][0][0])
+
+print("\nDistance:")
+print(results["distances"][0][0])
+
 print("Chunks stored successfully!")
 print("Total stored chunks:", collection.count())
