@@ -7,7 +7,7 @@ client = chromadb.PersistentClient(path="./chroma_db")
 collection = client.get_collection(name="hr_policy")
 
 # 2. User question
-question = "How many days of vacation can an employee take?"
+question = "Does the company provide free international flights every month?"
 
 # 3. Generate question embedding
 response = ollama.embed(
