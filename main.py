@@ -2,32 +2,32 @@
 import chromadb
 import ollama
 
-# 1. Create a local ChromaDB database
+# 1. Connect to ChromaDB
 client = chromadb.PersistentClient(path="./chroma_db")
 
-# 2. Create a collection
-collection = client.get_or_create_collection(
-    name="hr_policy"
-)
+collection = client.get_collection(name="hr_policy")
 
-# 3. Read the HR policy document
-with open("documents/hr_policy.txt", "r", encoding="utf-8") as file:
-    document = file.read()
+# 2. User question
+question = "How many days of vacation can an employee take?"
 
-# 4. Generate embeddings
+# 3. Convert question into embedding
 response = ollama.embed(
     model="nomic-embed-text",
-    input=document
+    input=question
 )
 
-embedding = response["embeddings"][0]
+query_embedding = response["embeddings"][0]
 
-# 5. Store document and embedding
-collection.add(
-    ids=["hr-policy-001"],
-    documents=[document],
-    embeddings=[embedding]
+# 4. Search ChromaDB
+results = collection.query(
+    query_embeddings=[query_embedding],
+    n_results=1
 )
 
-print("Document stored successfully!")
-print("Total documents:", collection.count())
+# 5. Display result
+print("User question:", question)
+print("\nRetrieved document:")
+print(results["documents"][0][0])
+
+print("\nDistance:")
+print(results["distances"][0][0])
