@@ -50,7 +50,25 @@ def split_into_chunks(text):
         })
 
     return chunks, metadatas
+def detect_category(question):
+    question = question.lower()
 
+    if "salary" in question or "salaries" in question:
+        return "Salary"
+
+    elif "annual leave" in question or "leave days" in question:
+        return "Annual Leave"
+
+    elif "working hours" in question or "hours per day" in question:
+        return "Working Hours"
+
+    elif "sick leave" in question or "illness" in question or "sick" in question:
+        return "Sick Leave"
+
+    elif "leave application" in question or "leave approval" in question:
+        return "Leave Application"
+
+    return None
 
 chunks, metadatas = split_into_chunks(document)
 
@@ -93,7 +111,10 @@ print("Total stored chunks:", collection.count())
 
 
 # 7. Get user question
-question = "How many annual leave days do employees receive?"
+question = "When can employees get free international flights?"
+category = detect_category(question)
+
+print("Detected category:", category)
 
 
 # 8. Generate question embedding
@@ -105,15 +126,18 @@ query_response = ollama.embed(
 query_embedding = query_response["embeddings"][0]
 
 
-# 9. Retrieve chunks using metadata filtering
-results = collection.query(
-    query_embeddings=[query_embedding],
-    n_results=3,
-    where={
-        "category": "Annual Leave"
-    },
-    include=["documents", "metadatas", "distances"]
-)
+# 9. Retrieve chunks using dynamic metadata filtering
+
+query_args = {
+    "query_embeddings": [query_embedding],
+    "n_results": 3,
+    "include": ["documents", "metadatas", "distances"]
+}
+
+if category:
+    query_args["where"] = {"category": category}
+
+results = collection.query(**query_args)
 
 
 # 10. Apply distance threshold
@@ -201,3 +225,17 @@ else:
 
         print("\nOllama generation error:")
         print(error)
+
+test_questions = [
+    "When is salary paid?",
+    "How many annual leave days?",
+    "How many hours per day?",
+    "What happens if an employee is sick?",
+    "When can I get free international flights?"
+]
+
+for question in test_questions:
+    category = detect_category(question)
+    print(f"Question: {question}")
+    print(f"Detected category: {category}")
+    print("-" * 40)
