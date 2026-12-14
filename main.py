@@ -2,6 +2,7 @@
 import re
 import chromadb
 import ollama
+from rank_bm25 import BM25Okapi
 
 
 # 1. Connect to ChromaDB
@@ -50,7 +51,11 @@ def split_into_chunks(text):
         })
 
     return chunks, metadatas
+
+
+# 4. Detect category from question
 def detect_category(question):
+
     question = question.lower()
 
     if "salary" in question or "salaries" in question:
@@ -70,26 +75,58 @@ def detect_category(question):
 
     return None
 
+
+# 5. Reciprocal Rank Fusion
+def reciprocal_rank_fusion(rankings, k=60):
+
+    fused_scores = {}
+
+    for ranking in rankings:
+
+        for rank, document in enumerate(ranking, start=1):
+
+            score = 1 / (k + rank)
+
+            fused_scores[document] = (
+                fused_scores.get(document, 0) + score
+            )
+
+    return sorted(
+        fused_scores.items(),
+        key=lambda item: item[1],
+        reverse=True
+    )
+
+
+# 6. Generate chunks
 chunks, metadatas = split_into_chunks(document)
 
 if not chunks:
     raise ValueError("No numbered HR policy sections found.")
 
-
-# 4. Display generated chunks and metadata
 print("\nGenerated chunks:")
 
 for i, chunk in enumerate(chunks):
 
     print(f"\nChunk {i + 1}:")
     print(chunk)
-
     print("Metadata:", metadatas[i])
 
 print("\nTotal chunks:", len(chunks))
 
 
-# 5. Generate embeddings for document chunks
+# 7. Create BM25 keyword search engine
+tokenized_chunks = [
+    chunk.lower().split()
+    for chunk in chunks
+]
+
+bm25 = BM25Okapi(tokenized_chunks)
+
+print("\nBM25 search engine created!")
+
+
+# 8. Generate embeddings for document chunks
 response = ollama.embed(
     model="nomic-embed-text",
     input=chunks
@@ -98,7 +135,7 @@ response = ollama.embed(
 embeddings = response["embeddings"]
 
 
-# 6. Store chunks, embeddings and metadata in ChromaDB
+# 9. Store chunks, embeddings and metadata in ChromaDB
 collection.upsert(
     ids=[f"hr-policy-chunk-{i}" for i in range(len(chunks))],
     documents=chunks,
@@ -110,14 +147,35 @@ print("\nChunks stored successfully!")
 print("Total stored chunks:", collection.count())
 
 
-# 7. Get user question
-question = "When can employees get free international flights?"
+# 10. Get user question
+question = "When is salary paid?"
+
 category = detect_category(question)
 
+print("\nUser question:", question)
 print("Detected category:", category)
 
 
-# 8. Generate question embedding
+# 11. BM25 keyword search
+tokenized_query = question.lower().split()
+
+bm25_scores = bm25.get_scores(tokenized_query)
+
+ranked_results = sorted(
+    zip(bm25_scores, chunks),
+    key=lambda item: item[0],
+    reverse=True
+)
+
+print("\nBM25 Search Results:")
+
+for score, chunk in ranked_results:
+
+    print(f"\nScore: {score:.4f}")
+    print(chunk)
+
+
+# 12. Generate question embedding
 query_response = ollama.embed(
     model="nomic-embed-text",
     input=question
@@ -126,8 +184,7 @@ query_response = ollama.embed(
 query_embedding = query_response["embeddings"][0]
 
 
-# 9. Retrieve chunks using dynamic metadata filtering
-
+# 13. Retrieve chunks from ChromaDB
 query_args = {
     "query_embeddings": [query_embedding],
     "n_results": 3,
@@ -140,47 +197,86 @@ if category:
 results = collection.query(**query_args)
 
 
-# 10. Apply distance threshold
+# 14. Prepare BM25 ranking
+# Apply the same category filter to BM25
+bm25_ranking = [
+    chunk
+    for score, chunk in ranked_results
+    if score > 0
+    and (
+        category is None
+        or any(
+            chunk == stored_chunk
+            and metadata["category"] == category
+            for stored_chunk, metadata in zip(chunks, metadatas)
+        )
+    )
+]
+
+
+# 15. Prepare semantic ranking
 MAX_DISTANCE = 0.60
 
-filtered_chunks = []
+semantic_ranking = []
 
-print("\nUser question:", question)
-print("\nRetrieved chunks:")
+print("\nChromaDB Semantic Search Results:")
 
 for i, chunk in enumerate(results["documents"][0]):
 
     distance = results["distances"][0][i]
-    metadata = results["metadatas"][0][i]
 
-    print(f"\nChunk {i + 1}:")
+    print(f"\nDistance: {distance:.4f}")
     print(chunk)
-
-    print("Metadata:", metadata)
-    print("Distance:", distance)
 
     if distance <= MAX_DISTANCE:
 
-        filtered_chunks.append(chunk)
+        semantic_ranking.append(chunk)
         print("Status: Accepted")
 
     else:
         print("Status: Rejected")
 
 
-# 11. Prepare context
-if filtered_chunks:
+# 16. Combine rankings using RRF
+hybrid_results = reciprocal_rank_fusion([
+    bm25_ranking,
+    semantic_ranking
+])
 
-    retrieved_context = "\n\n".join(filtered_chunks)
+print("\nHybrid Retrieval Results:")
 
-    print("\nFiltered context:")
-    print(retrieved_context)
+for rank, (chunk, score) in enumerate(hybrid_results, start=1):
+
+    print(f"\nRank: {rank}")
+    print(f"RRF Score: {score:.4f}")
+    print(chunk)
+
+
+# 17. Prepare final context
+# Require at least one accepted semantic result for now.
+# This prevents weak BM25 keyword matches alone from
+# supplying irrelevant context to the LLM.
+
+if semantic_ranking and hybrid_results:
+
+    retrieved_context = "\n\n".join(
+        chunk for chunk, score in hybrid_results[:3]
+    )
 
 else:
+
     retrieved_context = None
 
 
-# 12. Generate answer using retrieved context
+print("\nFinal Hybrid Context:")
+
+if retrieved_context:
+    print(retrieved_context)
+else:
+    print("No sufficiently relevant context found.")
+
+
+# 18. Generate answer using retrieved context
 if retrieved_context is None:
 
     print("\nAI Answer:")
@@ -191,8 +287,8 @@ else:
     try:
 
         llm_response = ollama.chat(
-            model="llama3.2:3b",
-            messages=[
+    model="llama3.2:3b",
+    messages=[
                 {
                     "role": "system",
                     "content": (
@@ -212,11 +308,14 @@ else:
                     )
                 }
             ],
-            options={
-                "temperature": 0,
-                "num_predict": 100
-            }
-        )
+    options={
+        "temperature": 0,
+        "num_predict": 100,
+        "num_gpu": 0,
+        "num_ctx": 2048,
+        "repeat_penalty": 1.1
+    }
+)
 
         print("\nAI Answer:")
         print(llm_response["message"]["content"])
@@ -226,6 +325,8 @@ else:
         print("\nOllama generation error:")
         print(error)
 
+
+# 19. Test category detection
 test_questions = [
     "When is salary paid?",
     "How many annual leave days?",
@@ -234,8 +335,12 @@ test_questions = [
     "When can I get free international flights?"
 ]
 
-for question in test_questions:
-    category = detect_category(question)
-    print(f"Question: {question}")
-    print(f"Detected category: {category}")
+print("\nCategory Detection Tests:")
+
+for test_question in test_questions:
+
+    detected = detect_category(test_question)
+
+    print(f"\nQuestion: {test_question}")
+    print(f"Detected category: {detected}")
     print("-" * 40)
